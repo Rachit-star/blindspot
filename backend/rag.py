@@ -25,6 +25,12 @@ RERANK_URL = "https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-rerank-
 RERANK_MODEL = "nvidia/nemotron-3.5-rerank-1b"
 COLLECTION = "blindspot_docs"
 
+STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "before", "by", "for", "from",
+    "has", "have", "in", "into", "is", "it", "its", "no", "not", "of", "on",
+    "or", "that", "the", "their", "this", "to", "using", "via", "when", "with",
+}
+
 with (DATA_DIR / "bm25.pkl").open("rb") as f:
     _bm25_data = pickle.load(f)
 BM25_INDEX = _bm25_data["bm25"]
@@ -39,7 +45,7 @@ RERANK_SEM = asyncio.Semaphore(2)
 
 
 def tokenize(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9_.\-/]+", text.lower())
+    return [t for t in re.findall(r"[a-z0-9_.\-/]+", text.lower()) if t not in STOPWORDS]
 
 
 def parse_json_response(raw: str) -> dict:
@@ -93,7 +99,7 @@ async def rerank_passages(query: str, fused: list[dict], top_k: int) -> list[dic
     payload = {
         "model": RERANK_MODEL,
         "query": {"text": query},
-        "passages": [{"text": c["text"]} for c in fused],
+        "passages": [{"text": c["text"][:1500]} for c in fused],
         "truncate": "END",
     }
     try:
@@ -110,7 +116,8 @@ async def rerank_passages(query: str, fused: list[dict], top_k: int) -> list[dic
                     headers={"Authorization": f"Bearer {API_KEY}", "Accept": "application/json"},
                     json=payload,
                 )
-        r.raise_for_status()
+        if r.status_code >= 400:
+            raise RuntimeError(f"HTTP {r.status_code}: {r.text[:160]}")
         rankings = sorted(r.json().get("rankings", []), key=lambda x: x["logit"], reverse=True)
         top_results = []
         for item in rankings[:top_k]:
@@ -184,14 +191,18 @@ async def retrieve_for_query(query: str, top_k: int = 4, mode: str = "hybrid_rer
             candidates[cid] = {**raw_c, "vector_rank": None, "bm25_rank": rank, "rrf_score": 0.0}
         else:
             candidates[cid]["bm25_rank"] = rank
-        candidates[cid]["rrf_score"] += 1.0 / (60 + rank)
+        candidates[cid]["rrf_score"] += 0.4 / (60 + rank)
 
-    fused = sorted(candidates.values(), key=lambda x: x["rrf_score"], reverse=True)[:15]
+    fused = sorted(candidates.values(), key=lambda x: x["rrf_score"], reverse=True)[:18]
     if not fused:
         return []
+    if mode == "hybrid_rrf":
+        for c in fused[:top_k]:
+            c["rrf_score"] = round(float(c["rrf_score"]), 4)
+            c["rerank_score"] = c["rrf_score"]
+        return fused[:top_k]
 
     return await rerank_passages(query, fused, top_k)
-
 
 async def audit_spec(spec: str, scale: str = "growth") -> dict:
     t0 = time.perf_counter()
@@ -260,7 +271,7 @@ Rules:
 - Only report genuine issues grounded in the evidence (usually 3 to 8 findings). Order critical -> high -> medium."""
 
     audit_user = f"Target scale: {scale}\n\nDesign spec:\n{spec}\n\nReference Standards:\n{evidence_block}"
-    raw_report = await chat_json(audit_system, user_user := audit_user)
+    raw_report = await chat_json(audit_system, audit_user)
 
     verified_findings = []
     counts = {"critical": 0, "high": 0, "medium": 0}
