@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   Check,
-  CheckCircle2,
   Clock,
   Copy,
   Download,
@@ -15,10 +14,10 @@ import {
   GitPullRequest,
   ListChecks,
   Play,
-  Sparkles,
   Upload,
 } from "lucide-react";
 import WatercolorBg from "./components/WatercolorBg";
+import DotMatrixLoader from "./components/DotMatrixLoader";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
@@ -28,11 +27,47 @@ const SCALES = [
   { id: "high_scale", label: "High-Scale (1M+)" },
 ];
 
-const STEPS = [
-  "Decomposing spec into atomic engineering claims",
-  "Running parallel BM25 + Qdrant RRF retrieval",
-  "Cross-encoder reranking top candidates",
-  "Verifying citations & grounding findings",
+const KB_FACTS = [
+  {
+    source: "OWASP · Session Management",
+    text: "Never store JWTs or refresh tokens in localStorage—any single XSS vulnerability can read every key in Web Storage.",
+  },
+  {
+    source: "OWASP · Business Logic Security",
+    text: "Always pair external payment or webhook retries with a durable Idempotency-Key so transient timeouts never cause duplicate charges.",
+  },
+  {
+    source: "System Design Guide · Caching",
+    text: "Cache-aside cuts database round-trips under read-heavy traffic, but always pair cached keys with TTLs or write-invalidation.",
+  },
+  {
+    source: "OWASP · SSRF Prevention",
+    text: "Fetching user-supplied URLs without scheme and IP allowlists exposes internal services and cloud metadata (169.254.169.254).",
+  },
+  {
+    source: "Twelve-Factor App · Factor VI",
+    text: "Processes must be stateless and share-nothing—storing user sessions in local server memory breaks horizontal scaling.",
+  },
+  {
+    source: "System Design Guide · Resilience",
+    text: "Immediate back-to-back retries during an outage amplify load into a Retry Storm; combine exponential backoff, jitter, and circuit breakers.",
+  },
+  {
+    source: "OWASP · Logging Cheat Sheet",
+    text: "Redact PII, SSNs, and bearer tokens before emitting log entries—downstream log shippers cannot scrub secrets already written to disk.",
+  },
+  {
+    source: "OWASP · Query Parameterization",
+    text: "Manually escaping SQL strings is error-prone; parameterized queries force the database driver to keep query structure separate from user data.",
+  },
+  {
+    source: "Twelve-Factor App · Factor III",
+    text: "Keep credentials and environment-specific config strictly in environment variables—never committed inside repository files.",
+  },
+  {
+    source: "System Design Guide · Asynchronism",
+    text: "Offloading slow work like PDF rendering or SMS/email to a background queue keeps API request threads responsive under traffic spikes.",
+  },
 ];
 
 const STOP = new Set(["the", "a", "an", "and", "or", "in", "on", "to", "of", "for", "with", "is", "are", "via", "by"]);
@@ -124,7 +159,7 @@ export default function App() {
   const [docName, setDocName] = useState("architecture-spec.md");
   const [scale, setScale] = useState("growth");
   const [loading, setLoading] = useState(false);
-  const [stepIdx, setStepIdx] = useState(0);
+  const [factIdx, setFactIdx] = useState(0);
   const [error, setError] = useState("");
   const [report, setReport] = useState(null);
   const [history, setHistory] = useState([]);
@@ -141,15 +176,18 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  // Pick a random KB fact on audit start and rotate every 11 seconds
   useEffect(() => {
     if (!loading) return;
-    setStepIdx(0);
-    const t = [
-      setTimeout(() => setStepIdx(1), 1100),
-      setTimeout(() => setStepIdx(2), 2600),
-      setTimeout(() => setStepIdx(3), 4600),
-    ];
-    return () => t.forEach(clearTimeout);
+    setFactIdx(Math.floor(Math.random() * KB_FACTS.length));
+    const id = setInterval(() => {
+      setFactIdx((prev) => {
+        let next = Math.floor(Math.random() * KB_FACTS.length);
+        if (next === prev) next = (prev + 1) % KB_FACTS.length;
+        return next;
+      });
+    }, 11000);
+    return () => clearInterval(id);
   }, [loading]);
 
   const runAudit = async (overrideSpec, overrideScale, overrideName) => {
@@ -246,6 +284,7 @@ export default function App() {
   }, [spec, report]);
 
   const activeFinding = report?.findings?.[selectedIdx] || null;
+  const activeFact = KB_FACTS[factIdx];
 
   return (
     <div className="app-shell">
@@ -337,11 +376,11 @@ export default function App() {
         )}
       </aside>
 
-      {/* MAIN FULL-HEIGHT WORKSPACE */}
+      {/* MAIN WORKSPACE */}
       <main className="main-stage">
         {error && <div className="error-banner">{error}</div>}
 
-        {/* EDITOR SHEET (Default View) */}
+        {/* EDITOR SHEET */}
         {!report && !loading && (
           <section className="sheet">
             <div className="sheet-bar">
@@ -377,22 +416,18 @@ export default function App() {
           </section>
         )}
 
-        {/* LOADING VIEW */}
+        {/* SOUND-BARS DOT MATRIX LOADER + 11s ROTATING FACTS */}
         {loading && (
           <section className="loading-sheet">
-            <div className="loading-inner">
-              <div style={{ display: "flex", alignItems: "center", gap: 9, fontWeight: 700, fontSize: 16, marginBottom: 4 }}>
-                <Sparkles size={18} color="var(--accent-2)" /> Auditing {docName}...
+            <div className="loader-wrap">
+              <DotMatrixLoader speed={1.25} />
+              <div className="loader-status">
+                AUDITING {docName.toUpperCase()} · HYBRID SEARCH &amp; RERANKING
               </div>
-              {STEPS.map((label, i) => {
-                const cls = i < stepIdx ? "done" : i === stepIdx ? "active" : "";
-                return (
-                  <div key={label} className={`step-item ${cls}`}>
-                    {cls === "done" ? <CheckCircle2 size={15} /> : <GitBranch size={15} />}
-                    <span>{label}</span>
-                  </div>
-                );
-              })}
+              <div key={factIdx} className="fact-box">
+                <span className="fact-source">{activeFact.source}</span>
+                <p className="fact-text">{activeFact.text}</p>
+              </div>
             </div>
           </section>
         )}

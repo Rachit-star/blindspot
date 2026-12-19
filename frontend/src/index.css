@@ -624,3 +624,52 @@ body {
   border-radius: 9px;
   font-size: 13px;
 }
+
+/* Sound-Bar Loader + Rotating KB Facts */
+.loader-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 18px;
+  max-width: 520px;
+}
+
+.loader-status {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--accent);
+  letter-spacing: 0.03em;
+}
+
+.fact-box {
+  background: rgba(6, 12, 20, 0.58);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  animation: factFade 0.45s ease;
+}
+
+.fact-source {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--accent-2);
+}
+
+.fact-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #dbe6f3;
+}
+
+@keyframes factFade {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
