@@ -2,7 +2,7 @@
 
 > **Pre-build redline review for system designs.** Paste an engineering spec, bulleted RFC, or Mermaid diagram—BlindSpot decomposes your architectural decisions, searches **2,500+ OWASP, System Design, and Twelve-Factor standards**, and returns a scale-aware audit with clickable citations.
 
-- **Live App:** `https://your-vercel-url.vercel.app` *(replace with your Vercel link)*
+- **Live App:** `https://blindspot-kohl.vercel.app/` 
 - **API Docs:** `https://blindspot-lf8f.onrender.com/docs`
 
 ---
