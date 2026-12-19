@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ArrowLeft,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   Download,
@@ -72,6 +74,7 @@ const KB_FACTS = [
 
 const STOP = new Set(["the", "a", "an", "and", "or", "in", "on", "to", "of", "for", "with", "is", "are", "via", "by"]);
 const wordsOf = (s) => (s.toLowerCase().match(/[a-z0-9_]+/g) || []).filter((w) => !STOP.has(w));
+const SEV_ORDER = { critical: 0, high: 1, medium: 2 };
 
 function BlindSpotLogo() {
   return (
@@ -84,15 +87,19 @@ function BlindSpotLogo() {
   );
 }
 
-function mapFindingsToLines(specText, findings) {
-  const rawLines = specText.split("\n");
-  const sentences = [];
-  rawLines.forEach((line, lineIdx) => {
-    const parts = line.split(/(?<=[.!?])\s+/);
-    parts.forEach((part) => {
-      if (part.trim()) sentences.push({ lineIdx, text: part, words: new Set(wordsOf(part)), hits: [] });
-    });
-  });
+/* Splits spec cleanly into individual numbered clauses & attaches ALL matching findings */
+function mapFindingsToClauses(specText, findings) {
+  const rawClauses = specText
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  const clauses = rawClauses.map((text, idx) => ({
+    idx,
+    text,
+    words: new Set(wordsOf(text)),
+    hits: [],
+  }));
 
   findings.forEach((f, fIdx) => {
     const claimLower = (f.claim || "").toLowerCase();
@@ -100,45 +107,42 @@ function mapFindingsToLines(specText, findings) {
     let best = null;
     let bestScore = 0;
 
-    for (const s of sentences) {
-      if (claimLower && s.text.toLowerCase().includes(claimLower.slice(0, 28))) {
-        best = s;
+    for (const cl of clauses) {
+      if (claimLower && cl.text.toLowerCase().includes(claimLower.slice(0, 26))) {
+        best = cl;
         bestScore = 99;
         break;
       }
       if (!claimWords.length) continue;
       const overlap =
-        claimWords.filter((w) => s.words.has(w)).length /
-        Math.sqrt(claimWords.length * (s.words.size || 1));
+        claimWords.filter((w) => cl.words.has(w)).length /
+        Math.sqrt(claimWords.length * (cl.words.size || 1));
       if (overlap > bestScore) {
         bestScore = overlap;
-        best = s;
+        best = cl;
       }
     }
-    if (best && bestScore >= 0.22) {
-      best.hits.push({ fIdx, severity: f.severity });
+    if (best && bestScore >= 0.18) {
+      best.hits.push({ fIdx, severity: f.severity, title: f.title });
     }
   });
 
-  return rawLines.map((line, lineIdx) => ({
-    lineIdx,
-    raw: line,
-    segments: sentences.filter((s) => s.lineIdx === lineIdx),
-  }));
+  clauses.forEach((cl) => cl.hits.sort((a, b) => (SEV_ORDER[a.severity] ?? 9) - (SEV_ORDER[b.severity] ?? 9)));
+  return clauses;
 }
 
 function ScoreRing({ score }) {
   const color = score >= 75 ? "var(--ok)" : score >= 45 ? "var(--high)" : "var(--critical)";
-  const r = 20;
+  const r = 21;
   const circ = 2 * Math.PI * r;
   const offset = circ - (score / 100) * circ;
   return (
     <div className="ring-wrap">
-      <svg width="50" height="50" style={{ transform: "rotate(-90deg)" }}>
-        <circle cx="25" cy="25" r={r} fill="none" stroke="var(--border)" strokeWidth="4" />
+      <svg width="52" height="52" style={{ transform: "rotate(-90deg)" }}>
+        <circle cx="26" cy="26" r={r} fill="none" stroke="var(--border)" strokeWidth="4" />
         <circle
-          cx="25"
-          cy="25"
+          cx="26"
+          cy="26"
           r={r}
           fill="none"
           stroke={color}
@@ -176,7 +180,6 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  // Pick a random KB fact on audit start and rotate every 11 seconds
   useEffect(() => {
     if (!loading) return;
     setFactIdx(Math.floor(Math.random() * KB_FACTS.length));
@@ -278,13 +281,15 @@ export default function App() {
     return Math.max(12, Math.min(98, 100 - p));
   }, [report]);
 
-  const annotatedLines = useMemo(() => {
+  const clauses = useMemo(() => {
     if (!report || report.status !== "ok") return [];
-    return mapFindingsToLines(spec, report.findings);
+    return mapFindingsToClauses(spec, report.findings);
   }, [spec, report]);
 
   const activeFinding = report?.findings?.[selectedIdx] || null;
   const activeFact = KB_FACTS[factIdx];
+  const resolvedCount = Object.values(checked).filter(Boolean).length;
+  const totalFindings = report?.findings?.length || 0;
 
   return (
     <div className="app-shell">
@@ -449,14 +454,14 @@ export default function App() {
           </section>
         )}
 
-        {/* IN-PLACE REDLINE WORKBENCH */}
+        {/* BALANCED RESULT WORKBENCH */}
         {report && !loading && report.status === "ok" && (
           <>
             <div className="ribbon">
               <div className="score-cluster">
                 <ScoreRing score={score} />
                 <div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 4 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 5 }}>
                     <span className="pill critical">{report.counts.critical} Critical</span>
                     <span className="pill high">{report.counts.high} High</span>
                     <span className="pill medium">{report.counts.medium} Medium</span>
@@ -470,7 +475,7 @@ export default function App() {
                 <div className="seg-group">
                   <button className={`seg-btn ${view === "redline" ? "active" : ""}`} onClick={() => setView("redline")}>
                     <GitPullRequest size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />
-                    Redline
+                    Audit
                   </button>
                   <button className={`seg-btn ${view === "pipeline" ? "active" : ""}`} onClick={() => setView("pipeline")}>
                     <GitBranch size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />
@@ -478,7 +483,7 @@ export default function App() {
                   </button>
                   <button className={`seg-btn ${view === "checklist" ? "active" : ""}`} onClick={() => setView("checklist")}>
                     <ListChecks size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />
-                    Checklist ({Object.values(checked).filter(Boolean).length}/{report.findings.length})
+                    Checklist ({resolvedCount}/{totalFindings})
                   </button>
                 </div>
                 <button className="btn" onClick={() => setReport(null)}>
@@ -491,49 +496,108 @@ export default function App() {
             </div>
 
             {view === "redline" && (
-              <div className="redline-grid">
-                <section className="doc-viewer">
-                  <div className="pane-head">
-                    <span><FileText size={12} style={{ verticalAlign: "-2px", marginRight: 5 }} /> {docName} (Click Flagged Lines)</span>
-                    <span>{scale.toUpperCase()}</span>
-                  </div>
-                  <div className="doc-lines">
-                    {annotatedLines.map((line) => {
-                      const hasFlag = line.segments.some((s) => s.hits.length > 0);
-                      return (
-                        <div key={line.lineIdx} className={`doc-line ${hasFlag ? "has-flag" : ""}`}>
-                          <span className="line-num">{String(line.lineIdx + 1).padStart(2, "0")}</span>
-                          <span>
-                            {line.segments.length === 0 ? "\u00A0" : line.segments.map((seg, sIdx) => {
-                              if (seg.hits.length === 0) return <span key={sIdx}>{seg.text} </span>;
-                              const primary = seg.hits[0];
-                              const isSel = seg.hits.some((h) => h.fIdx === selectedIdx);
-                              return (
-                                <span
-                                  key={sIdx}
-                                  className={`annotated-seg ${primary.severity} ${isSel ? "selected" : ""}`}
-                                  onClick={() => setSelectedIdx(primary.fIdx)}
-                                >
-                                  {seg.text}
-                                  <span className="inline-tag">#{primary.fIdx + 1}</span>
-                                </span>
-                              );
-                            })}{" "}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
+              <div className="audit-split">
+                {/* LEFT COLUMN: CLEAN CLAUSES + ALL FINDINGS LIST */}
+                <div className="left-stack">
+                  <section className="panel-card">
+                    <div className="pane-head">
+                      <span><FileText size={12} style={{ verticalAlign: "-2px", marginRight: 5 }} /> {docName} · Clause Map</span>
+                      <span>{scale.toUpperCase()}</span>
+                    </div>
+                    <div className="clause-list">
+                      {clauses.map((cl) => {
+                        const primary = cl.hits[0];
+                        const isSelected = cl.hits.some((h) => h.fIdx === selectedIdx);
+                        return (
+                          <div
+                            key={cl.idx}
+                            className={`clause-row ${primary ? primary.severity : ""} ${isSelected ? "selected" : ""}`}
+                            onClick={() => primary && setSelectedIdx(primary.fIdx)}
+                          >
+                            <span className="clause-num">{String(cl.idx + 1).padStart(2, "0")}</span>
+                            <div className="clause-body">
+                              <span className="clause-text">{cl.text}</span>
+                              {cl.hits.length > 0 && (
+                                <div className="clause-tags">
+                                  {cl.hits.map((h) => (
+                                    <button
+                                      key={h.fIdx}
+                                      type="button"
+                                      className={`mini-tag ${h.severity} ${selectedIdx === h.fIdx ? "active" : ""}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setSelectedIdx(h.fIdx);
+                                      }}
+                                    >
+                                      #{h.fIdx + 1} {h.severity}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
 
-                <section className="inspector">
+                  <section className="panel-card">
+                    <div className="pane-head">
+                      <span>All Findings ({totalFindings})</span>
+                      <span>Click to Inspect</span>
+                    </div>
+                    {report.findings.map((f, idx) => (
+                      <button
+                        key={idx}
+                        className={`index-row ${idx === selectedIdx ? "active" : ""}`}
+                        onClick={() => setSelectedIdx(idx)}
+                      >
+                        <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <span className={`pill ${f.severity}`} style={{ padding: "1px 6px", fontSize: 10 }}>
+                            #{idx + 1}
+                          </span>
+                          {f.title}
+                        </span>
+                        <span style={{ fontSize: 11, color: "var(--muted)", fontFamily: "var(--mono)" }}>
+                          {f.category}
+                        </span>
+                      </button>
+                    ))}
+                  </section>
+                </div>
+
+                {/* RIGHT COLUMN: STICKY INSPECTOR WITH PREV/NEXT */}
+                <section className="inspector-sticky">
                   {activeFinding && (
                     <div className={`inspector-card ${activeFinding.severity}`}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                        <span className={`pill ${activeFinding.severity}`}>
-                          Issue #{selectedIdx + 1} · {activeFinding.severity}
-                        </span>
-                        <span className="pill neutral">{activeFinding.category}</span>
+                      <div className="inspector-nav">
+                        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                          <span className={`pill ${activeFinding.severity}`}>
+                            Issue #{selectedIdx + 1} / {totalFindings} · {activeFinding.severity}
+                          </span>
+                          <span className="pill neutral">{activeFinding.category}</span>
+                        </div>
+
+                        <div style={{ display: "flex", gap: 5 }}>
+                          <button
+                            className="btn"
+                            style={{ padding: "5px 8px" }}
+                            disabled={selectedIdx <= 0}
+                            onClick={() => setSelectedIdx((i) => Math.max(0, i - 1))}
+                            title="Previous issue"
+                          >
+                            <ChevronLeft size={14} />
+                          </button>
+                          <button
+                            className="btn"
+                            style={{ padding: "5px 8px" }}
+                            disabled={selectedIdx >= totalFindings - 1}
+                            onClick={() => setSelectedIdx((i) => Math.min(totalFindings - 1, i + 1))}
+                            title="Next issue"
+                          >
+                            <ChevronRight size={14} />
+                          </button>
+                        </div>
                       </div>
 
                       <h3>{activeFinding.title}</h3>
@@ -544,8 +608,8 @@ export default function App() {
                       </div>
 
                       <div className="fix-box">
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 5 }}>
-                          <span className="block-label" style={{ margin: 0 }}>Concrete Fix</span>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                          <span className="block-label" style={{ margin: 0, color: "var(--accent)" }}>Recommended Fix</span>
                           <button className="btn" style={{ padding: "3px 8px", fontSize: 11 }} onClick={() => copyFix("main", activeFinding.fix)}>
                             {copiedKey === "main" ? <><Check size={11} /> Copied</> : <><Copy size={11} /> Copy Fix</>}
                           </button>
@@ -561,23 +625,6 @@ export default function App() {
                       </a>
                     </div>
                   )}
-
-                  <div className="finding-index">
-                    <div className="pane-head">All Findings ({report.findings.length})</div>
-                    {report.findings.map((f, idx) => (
-                      <button
-                        key={idx}
-                        className={`index-row ${idx === selectedIdx ? "active" : ""}`}
-                        onClick={() => setSelectedIdx(idx)}
-                      >
-                        <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                          <span className={`pill ${f.severity}`} style={{ padding: "1px 6px", fontSize: 10 }}>#{idx + 1}</span>
-                          {f.title}
-                        </span>
-                        <span style={{ fontSize: 11, color: "var(--muted)", fontFamily: "var(--mono)" }}>{f.category}</span>
-                      </button>
-                    ))}
-                  </div>
                 </section>
               </div>
             )}
@@ -596,7 +643,7 @@ export default function App() {
                       <div style={{ fontFamily: "var(--mono)", fontSize: 11.5, color: "var(--accent-2)" }}>
                         Query: "{c.query}"
                       </div>
-                      <div className="block-label" style={{ marginTop: 4 }}>Retrieved & Reranked Evidence</div>
+                      <div className="block-label" style={{ marginTop: 4 }}>Retrieved &amp; Reranked Evidence</div>
                       {matchedDocs.length === 0 ? (
                         <span style={{ fontSize: 12, color: "var(--muted)" }}>Merged into higher-ranked shared evidence</span>
                       ) : (
@@ -606,10 +653,16 @@ export default function App() {
                               {e.doc_title} ↗
                             </a>
                             <span style={{ color: "var(--muted)" }}>{e.section}</span>
-                            <div style={{ display: "flex", gap: 6, marginTop: 2, fontFamily: "var(--mono)", fontSize: 11 }}>
-                              <span>Vec: #{e.vector_rank ?? "—"}</span>·
-                              <span>BM25: #{e.bm25_rank ?? "—"}</span>·
-                              <span style={{ color: "var(--ok)", fontWeight: 700 }}>Rerank: {e.rerank_score}</span>
+                            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 2, fontFamily: "var(--mono)", fontSize: 11 }}>
+                              <span className={e.vector_rank ? "pill ok" : "pill neutral"} style={{ padding: "1px 6px", fontSize: 10 }}>
+                                Vec: #{e.vector_rank ?? "—"}
+                              </span>
+                              <span className={e.bm25_rank ? "pill ok" : "pill neutral"} style={{ padding: "1px 6px", fontSize: 10 }}>
+                                BM25: #{e.bm25_rank ?? "—"}
+                              </span>
+                              <span className="pill neutral" style={{ padding: "1px 6px", fontSize: 10 }}>
+                                Rerank: {e.rerank_score}
+                              </span>
                             </div>
                           </div>
                         ))
@@ -621,21 +674,30 @@ export default function App() {
             )}
 
             {view === "checklist" && (
-              <div className="finding-index">
+              <section className="panel-card">
+                <div className="pane-head">
+                  <span>Remediation Checklist ({resolvedCount} / {totalFindings} Resolved)</span>
+                  <div className="progress-track">
+                    <div
+                      className="progress-fill"
+                      style={{ width: `${totalFindings ? (resolvedCount / totalFindings) * 100 : 0}%` }}
+                    />
+                  </div>
+                </div>
                 {report.findings.map((f, idx) => {
                   const isDone = !!checked[idx];
                   return (
                     <label
                       key={idx}
                       className="index-row"
-                      style={{ alignItems: "flex-start", opacity: isDone ? 0.55 : 1 }}
+                      style={{ alignItems: "flex-start", opacity: isDone ? 0.52 : 1 }}
                     >
                       <div style={{ display: "flex", gap: 11, alignItems: "flex-start" }}>
                         <input
                           type="checkbox"
                           checked={isDone}
                           onChange={() => setChecked((p) => ({ ...p, [idx]: !p[idx] }))}
-                          style={{ marginTop: 3 }}
+                          style={{ marginTop: 3, accentColor: "var(--ok)" }}
                         />
                         <div>
                           <div style={{ fontWeight: 700, textDecoration: isDone ? "line-through" : "none", marginBottom: 3 }}>
@@ -648,7 +710,7 @@ export default function App() {
                     </label>
                   );
                 })}
-              </div>
+              </section>
             )}
           </>
         )}

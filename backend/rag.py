@@ -41,7 +41,7 @@ atexit.register(QDRANT.close)
 
 AI = AsyncOpenAI(base_url=BASE_URL, api_key=API_KEY)
 HTTP = httpx.AsyncClient(timeout=30.0)
-RERANK_SEM = asyncio.Semaphore(2)
+RERANK_SEM = asyncio.Semaphore(4)
 
 
 def tokenize(text: str) -> list[str]:
@@ -57,11 +57,11 @@ def parse_json_response(raw: str) -> dict:
     return json.loads(match.group(0))
 
 
-async def chat_json(system_prompt: str, user_prompt: str) -> dict:
+async def chat_json(system_prompt: str, user_prompt: str, max_tokens: int = 2200) -> dict:
     kwargs = {
         "model": LLM_MODEL,
         "temperature": 0.1,
-        "max_tokens": 4096,
+        "max_tokens": max_tokens,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -87,19 +87,23 @@ async def chat_json(system_prompt: str, user_prompt: str) -> dict:
         return parse_json_response(fix.choices[0].message.content or "")
 
 
-async def embed_query(query: str) -> list[float]:
-    kwargs = {"model": EMBED_MODEL, "input": [query]}
+async def embed_queries(queries: list[str]) -> list[list[float]]:
+    kwargs = {"model": EMBED_MODEL, "input": queries}
     if "nvidia.com" in BASE_URL:
         kwargs["extra_body"] = {"input_type": "query", "truncate": "END"}
     resp = await AI.embeddings.create(**kwargs)
-    return resp.data[0].embedding
+    return [d.embedding for d in resp.data]
+
+
+async def embed_query(query: str) -> list[float]:
+    return (await embed_queries([query]))[0]
 
 
 async def rerank_passages(query: str, fused: list[dict], top_k: int) -> list[dict]:
     payload = {
         "model": RERANK_MODEL,
         "query": {"text": query},
-        "passages": [{"text": c["text"][:1500]} for c in fused],
+        "passages": [{"text": c["text"][:1000]} for c in fused],
         "truncate": "END",
     }
     try:
@@ -110,14 +114,14 @@ async def rerank_passages(query: str, fused: list[dict], top_k: int) -> list[dic
                 json=payload,
             )
             if r.status_code == 429:
-                await asyncio.sleep(0.8)
+                await asyncio.sleep(0.6)
                 r = await HTTP.post(
                     RERANK_URL,
                     headers={"Authorization": f"Bearer {API_KEY}", "Accept": "application/json"},
                     json=payload,
                 )
         if r.status_code >= 400:
-            raise RuntimeError(f"HTTP {r.status_code}: {r.text[:160]}")
+            raise RuntimeError(f"HTTP {r.status_code}: {r.text[:140]}")
         rankings = sorted(r.json().get("rankings", []), key=lambda x: x["logit"], reverse=True)
         top_results = []
         for item in rankings[:top_k]:
@@ -140,27 +144,28 @@ async def rerank_passages(query: str, fused: list[dict], top_k: int) -> list[dic
 
 async def extract_claims(spec: str, scale: str) -> dict:
     system = """You extract concrete architectural decisions from a technical design spec.
-Return ONLY valid JSON with this exact shape:
+Return ONLY valid JSON:
 {
   "is_sufficient": true,
   "claims": [
-    {"claim": "short specific technical decision or mechanism", "query": "abstract architecture and security keywords only", "category": "security|scalability|reliability"}
+    {"claim": "short specific technical decision", "query": "abstract architecture/security keywords only", "category": "security|scalability|reliability"}
   ],
   "clarifying_questions": []
 }
 Rules:
-- Extract 3 to 7 distinct technical claims if the spec has concrete technical details (auth, DB, APIs, caching, queues, storage, retries, deployment, etc.).
+- Extract 3 to 6 distinct technical claims if concrete technical details exist.
 - Split distinct mechanisms in the same sentence into separate claims.
-- CRITICAL for "query": Strip business/domain nouns (e.g., no "Twilio", "lab report", "patient", "doctor", "ecommerce"). Use standard engineering terms like "SSRF server-side request forgery", "SQL injection parameterized queries", "retry storm exponential backoff", "synchronous IO blocking thread", "sensitive data logging redaction", "cache-aside database load".
-- If the input is too vague/generic (e.g. just "build an ecommerce app" with < 2 concrete technical decisions), set "is_sufficient": false, "claims": [], and give 4 specific "clarifying_questions"."""
+- CRITICAL for "query": Strip business/app nouns (no "Twilio", "lab", "Stripe", "ecommerce"). Use standard terms like "SSRF server-side request forgery", "SQL injection parameterized queries", "retry storm exponential backoff", "synchronous IO message queue", "sensitive data logging redaction", "cache-aside database load".
+- If < 2 concrete technical decisions exist, set "is_sufficient": false, "claims": [], and give 4 "clarifying_questions"."""
 
-    user = f"Target scale: {scale}\n\nDesign spec:\n{spec}"
-    return await chat_json(system, user)
+    return await chat_json(system, f"Target scale: {scale}\n\nDesign spec:\n{spec}", max_tokens=900)
 
 
-async def retrieve_for_query(query: str, top_k: int = 4, mode: str = "hybrid_rerank") -> list[dict]:
-    q_vec = await embed_query(query)
-    dense_hits = QDRANT.query_points(collection_name=COLLECTION, query=q_vec, limit=15).points
+async def retrieve_for_query(
+    query: str, top_k: int = 3, mode: str = "hybrid_rerank", q_vec: list[float] | None = None
+) -> list[dict]:
+    vec = q_vec if q_vec is not None else await embed_query(query)
+    dense_hits = QDRANT.query_points(collection_name=COLLECTION, query=vec, limit=12).points
 
     if mode == "vector_only":
         results = []
@@ -171,7 +176,7 @@ async def retrieve_for_query(query: str, top_k: int = 4, mode: str = "hybrid_rer
         return results
 
     bm25_scores = BM25_INDEX.get_scores(tokenize(query))
-    bm25_top_idx = sorted(range(len(bm25_scores)), key=lambda i: bm25_scores[i], reverse=True)[:15]
+    bm25_top_idx = sorted(range(len(bm25_scores)), key=lambda i: bm25_scores[i], reverse=True)[:12]
 
     candidates: dict[str, dict] = {}
     for rank, pt in enumerate(dense_hits, start=1):
@@ -193,7 +198,7 @@ async def retrieve_for_query(query: str, top_k: int = 4, mode: str = "hybrid_rer
             candidates[cid]["bm25_rank"] = rank
         candidates[cid]["rrf_score"] += 0.4 / (60 + rank)
 
-    fused = sorted(candidates.values(), key=lambda x: x["rrf_score"], reverse=True)[:18]
+    fused = sorted(candidates.values(), key=lambda x: x["rrf_score"], reverse=True)[:12]
     if not fused:
         return []
     if mode == "hybrid_rrf":
@@ -203,6 +208,7 @@ async def retrieve_for_query(query: str, top_k: int = 4, mode: str = "hybrid_rer
         return fused[:top_k]
 
     return await rerank_passages(query, fused, top_k)
+
 
 async def audit_spec(spec: str, scale: str = "growth") -> dict:
     t0 = time.perf_counter()
@@ -224,7 +230,11 @@ async def audit_spec(spec: str, scale: str = "growth") -> dict:
             "trace": {"claims": claims, "evidence": [], "latency_ms": int((time.perf_counter() - t0) * 1000)},
         }
 
-    per_claim_hits = await asyncio.gather(*(retrieve_for_query(c["query"], top_k=4) for c in claims))
+    # Batch-embed all claim queries in 1 HTTP call, then retrieve & rerank in parallel
+    q_vecs = await embed_queries([c["query"] for c in claims])
+    per_claim_hits = await asyncio.gather(
+        *(retrieve_for_query(c["query"], top_k=3, q_vec=vec) for c, vec in zip(claims, q_vecs))
+    )
 
     seen: set[str] = set()
     evidence: list[dict] = []
@@ -237,41 +247,42 @@ async def audit_spec(spec: str, scale: str = "growth") -> dict:
                     seen.add(h["chunk_id"])
                     h["matched_claim"] = c_obj["claim"]
                     evidence.append(h)
-    evidence = evidence[:14]
+    evidence = evidence[:10]
 
     ref_map = {f"E{i}": e for i, e in enumerate(evidence, start=1)}
     evidence_block = "\n\n".join(
-        f"--- REF: {ref_id} | SOURCE: {e['doc_title']} ({e['section']}) ---\n{e['text']}"
+        f"--- REF: {ref_id} | {e['doc_title']} ({e['section']}) ---\n{e['text'][:1200]}"
         for ref_id, e in ref_map.items()
     )
 
-    audit_system = """You are a pragmatic Principal Software Engineer reviewing a system design doc.
-Use ONLY the provided reference blocks to flag real security, scalability, and reliability flaws.
-Respect the target scale (e.g., don't demand Kafka/multi-region sharding for an MVP unless a concrete failure risk exists).
+    audit_system = """You are a pragmatic Principal Engineer reviewing a system design doc.
+Use ONLY the provided reference blocks to flag real security, scalability, and reliability flaws tailored to the target scale.
 
-Return ONLY valid JSON matching this schema:
+Return ONLY valid JSON:
 {
-  "summary": "2-sentence executive summary of the biggest risks in this design",
+  "summary": "2 crisp sentences summarizing the biggest risks",
   "findings": [
     {
       "title": "Short crisp issue title",
       "severity": "critical|high|medium",
       "category": "security|scalability|reliability",
-      "claim": "The exact part of the user's design being flagged",
-      "issue": "Why this breaks or creates risk in production",
-      "fix": "Concrete, practical engineering fix tailored to their scale",
-      "ref_id": "EXACT REF ID like E1, E2 from the block that supports this finding",
-      "quote": "Short verbatim phrase from that exact REF block"
+      "claim": "Exact part of user's design being flagged",
+      "issue": "1-2 sharp sentences explaining why this breaks in production",
+      "fix": "1-2 concrete, actionable sentences on how to fix it at this scale",
+      "ref_id": "EXACT REF ID like E1, E2 matching your quote",
+      "quote": "Short verbatim phrase from that REF block"
     }
   ]
 }
 Rules:
-- Every finding MUST cite the exact REF ID (e.g., E1, E2) whose text matches your quote. Never mix up REF IDs.
-- NEVER write "REF E1" or chunk IDs inside summary, issue, or fix text—refer to standards by name (e.g., "OWASP Logging Cheat Sheet").
-- Only report genuine issues grounded in the evidence (usually 3 to 8 findings). Order critical -> high -> medium."""
+- Cite exact REF IDs (E1, E2...) matching your quote. Never mention "REF E1" in summary, issue, or fix text.
+- Report up to 6 highest-impact grounded findings, ordered critical -> high -> medium."""
 
-    audit_user = f"Target scale: {scale}\n\nDesign spec:\n{spec}\n\nReference Standards:\n{evidence_block}"
-    raw_report = await chat_json(audit_system, audit_user)
+    raw_report = await chat_json(
+        audit_system,
+        f"Target scale: {scale}\n\nDesign spec:\n{spec}\n\nReference Standards:\n{evidence_block}",
+        max_tokens=2000,
+    )
 
     verified_findings = []
     counts = {"critical": 0, "high": 0, "medium": 0}
