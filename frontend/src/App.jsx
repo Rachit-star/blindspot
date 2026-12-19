@@ -21,7 +21,7 @@ import {
 import WatercolorBg from "./components/WatercolorBg";
 import DotMatrixLoader from "./components/DotMatrixLoader";
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+const API_BASE = (import.meta.env.VITE_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
 
 const SCALES = [
   { id: "mvp", label: "MVP (<1k users)" },
